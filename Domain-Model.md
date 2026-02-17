@@ -1,5 +1,9 @@
 ## Entity Overview
 
+> *Page preview showing rendered diagrams*
+
+![Domain Model Preview](images/Domain-Model.png)
+
 Sound Forge Alchemy's domain model centers on the `Track` entity, which represents a single piece of audio. A track originates from a Spotify URL and progresses through three job pipelines -- download, stem separation, and analysis -- each producing output artifacts stored as child records.
 
 ```mermaid

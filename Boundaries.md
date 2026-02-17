@@ -1,5 +1,9 @@
 # 04 -- Context Boundaries
 
+> *Page preview showing rendered diagrams*
+
+![Boundaries Preview](images/Boundaries.png)
+
 ## Overview
 
 Sound Forge Alchemy organizes its domain logic into five context boundaries following the Phoenix convention of bounded contexts. Each context owns its schemas, business logic, and external interface. Cross-context communication happens through explicit function calls and PubSub events -- never through shared database queries or implicit coupling.

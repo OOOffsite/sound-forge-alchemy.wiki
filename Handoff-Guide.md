@@ -1,5 +1,9 @@
 # Handoff Guide
 
+> *Page preview showing rendered diagrams*
+
+![Handoff Guide Preview](images/Handoff-Guide.png)
+
 ## Project Overview
 
 Sound Forge Alchemy (SFA) is an audio stem separation and analysis platform built with Phoenix 1.8 and LiveView 1.1. It replaces a Node.js/TypeScript microservices architecture with a single Elixir OTP release.

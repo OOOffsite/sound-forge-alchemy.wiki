@@ -1,5 +1,9 @@
 # Integration Patterns
 
+> *Page preview showing rendered diagrams*
+
+![Integration Patterns Preview](images/Integration-Patterns.png)
+
 ## Overview
 
 Sound Forge Alchemy integrates with four external systems: the Spotify Web API (metadata), Python processes via Erlang Ports (audio analysis and stem separation), the spotdl CLI tool (downloading), and the local filesystem (storage). Each integration follows a distinct pattern optimized for its characteristics -- HTTP request/response for Spotify, long-running process communication for Python, CLI execution for downloads, and filesystem operations for storage.

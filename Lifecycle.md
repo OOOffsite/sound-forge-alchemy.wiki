@@ -1,5 +1,9 @@
 # 05 -- Process Lifecycle
 
+> *Page preview showing rendered diagrams*
+
+![Lifecycle Preview](images/Lifecycle.png)
+
 ## Overview
 
 Sound Forge Alchemy is a single OTP application (`SoundForge.Application`) that starts a flat supervision tree using the `:one_for_one` strategy. Each child process is independent -- if one crashes, only that process restarts, leaving the rest of the system operational. The application manages database connections, PubSub messaging, background job processing, telemetry collection, and HTTP serving.

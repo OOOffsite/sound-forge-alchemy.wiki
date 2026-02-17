@@ -1,5 +1,9 @@
 # Oban Worker Architecture
 
+> *Page preview showing rendered diagrams*
+
+![Workers Preview](images/Workers.png)
+
 ## Overview
 
 Sound Forge Alchemy uses Oban 2.18 for background job processing, replacing the Redis-backed custom job queue from the TypeScript predecessor. Oban stores all job state in PostgreSQL (via the `oban_jobs` table), uses LISTEN/NOTIFY for real-time dispatch, and provides built-in retry logic, unique job constraints, and queue-level concurrency control.
