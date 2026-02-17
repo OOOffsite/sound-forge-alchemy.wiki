@@ -4,25 +4,46 @@
 
 Sound Forge Alchemy organizes its domain logic into five context boundaries following the Phoenix convention of bounded contexts. Each context owns its schemas, business logic, and external interface. Cross-context communication happens through explicit function calls and PubSub events -- never through shared database queries or implicit coupling.
 
-```
-+------------------+     +------------------+     +------------------+
-|   Music Context  |     | Spotify Context  |     |  Jobs Context    |
-|                  |     |                  |     |                  |
-|  Track           |<--->|  URLParser       |---->|  Download        |
-|  DownloadJob     |     |  Client (behav.) |     |  Processing      |
-|  ProcessingJob   |     |  HTTPClient      |     |  Analysis        |
-|  AnalysisJob     |     |                  |     |  DownloadWorker  |
-|  Stem            |     +------------------+     +------------------+
-|  AnalysisResult  |            |                        |
-+------------------+            |                        |
-       ^                        v                        v
-       |                 +------------------+     +------------------+
-       |                 |   Audio Context  |     | Storage Context  |
-       |                 |                  |     |                  |
-       +---------------->|  AnalyzerPort    |     |  downloads/      |
-                         |  DemucsPort      |     |  stems/          |
-                         |                  |     |  analysis/       |
-                         +------------------+     +------------------+
+```mermaid
+flowchart TD
+    subgraph Music["Music Context"]
+        M1[Track]
+        M2[DownloadJob]
+        M3[ProcessingJob]
+        M4[AnalysisJob]
+        M5[Stem]
+        M6[AnalysisResult]
+    end
+
+    subgraph Spotify["Spotify Context"]
+        S1[URLParser]
+        S2[Client - behaviour]
+        S3[HTTPClient]
+    end
+
+    subgraph Jobs["Jobs Context"]
+        J1[Download]
+        J2[Processing]
+        J3[Analysis]
+        J4[DownloadWorker]
+    end
+
+    subgraph Audio["Audio Context"]
+        A1[AnalyzerPort]
+        A2[DemucsPort]
+    end
+
+    subgraph Storage["Storage Context"]
+        ST1[downloads/]
+        ST2[stems/]
+        ST3[analysis/]
+    end
+
+    Music <--> Spotify
+    Spotify --> Jobs
+    Music --> Audio
+    Spotify --> Audio
+    Jobs --> Storage
 ```
 
 ---
@@ -280,38 +301,39 @@ SoundForge.Storage.stats()                               # => %{file_count: 42, 
 
 When a user submits a Spotify URL, the request flows through multiple context boundaries in a well-defined sequence:
 
-```
-User submits URL
-      |
-      v
-[SoundForgeWeb.API.DownloadController]
-      |  POST /api/download/track  {"url": "https://open.spotify.com/track/..."}
-      |
-      v
-[SoundForge.Jobs.Download.create_job/1]       <-- Jobs Context
-      |
-      |-- find_or_create_track(url)            <-- Music Context (Repo lookup/insert)
-      |-- Music.create_download_job(attrs)     <-- Music Context (job record)
-      |-- enqueue_worker(job, track, url)       <-- Oban insertion
-      |
-      v
-[Oban picks up job from :download queue]
-      |
-      v
-[SoundForge.Jobs.DownloadWorker.perform/1]    <-- Jobs Context (worker)
-      |
-      |-- Music.get_download_job!(job_id)      <-- Music Context
-      |-- Music.update_download_job(job, ...)  <-- Music Context
-      |-- broadcast_progress(job_id, ...)      <-- PubSub
-      |-- execute_download(spotify_url, ...)   <-- spotdl CLI (Storage)
-      |-- Music.update_download_job(job, ...)  <-- Music Context (final state)
-      |-- broadcast_progress(job_id, ...)      <-- PubSub
-      |
-      v
-[Phoenix.PubSub "jobs:{job_id}" topic]
-      |
-      +----> [SoundForgeWeb.JobChannel]        <-- pushes to WebSocket client
-      +----> [SoundForgeWeb.DashboardLive]     <-- updates LiveView assigns
+```mermaid
+flowchart TD
+    User([User submits URL]) --> Controller
+
+    subgraph Web["Web Layer"]
+        Controller["SoundForgeWeb.API.DownloadController\nPOST /api/download/track"]
+    end
+
+    Controller --> CreateJob
+
+    subgraph JobsCtx["Jobs Context"]
+        CreateJob["Jobs.Download.create_job/1"]
+        CreateJob --> FindTrack["find_or_create_track(url)\n-- Music Context"]
+        CreateJob --> CreateDL["Music.create_download_job(attrs)\n-- Music Context"]
+        CreateJob --> Enqueue["enqueue_worker(job, track, url)\n-- Oban insertion"]
+    end
+
+    Enqueue --> Oban["Oban picks up job\nfrom :download queue"]
+    Oban --> Worker
+
+    subgraph WorkerCtx["Jobs Context -- Worker"]
+        Worker["Jobs.DownloadWorker.perform/1"]
+        Worker --> GetJob["Music.get_download_job!(job_id)"]
+        Worker --> UpdateJob1["Music.update_download_job(job, ...)"]
+        Worker --> Broadcast1["broadcast_progress(job_id, ...)\n-- PubSub"]
+        Worker --> ExecDL["execute_download(spotify_url, ...)\n-- spotdl CLI / Storage"]
+        Worker --> UpdateJob2["Music.update_download_job(job, ...)\n-- final state"]
+        Worker --> Broadcast2["broadcast_progress(job_id, ...)\n-- PubSub"]
+    end
+
+    Broadcast2 --> PubSub["Phoenix.PubSub\njobs:{job_id} topic"]
+    PubSub --> JobChannel["SoundForgeWeb.JobChannel\npushes to WebSocket client"]
+    PubSub --> DashLive["SoundForgeWeb.DashboardLive\nupdates LiveView assigns"]
 ```
 
 The key observation is that no context reaches into another's internals. The DownloadWorker calls `Music.update_download_job/2` rather than building its own changeset. It broadcasts to PubSub rather than pushing directly to a channel. The controller calls `Jobs.Download.create_job/1` rather than inserting records and enqueuing workers itself.
@@ -554,16 +576,13 @@ end
 
 ### Event Flow Diagram
 
-```
-DownloadWorker.perform/1
-    |
-    |  Phoenix.PubSub.broadcast("jobs:abc123", {:job_progress, %{...}})
-    |
-    +-------> [PubSub "jobs:abc123" topic]
-                   |
-                   +---> JobChannel.handle_info/2 ---> push("job:progress", payload) ---> JS client
-                   |
-                   +---> DashboardLive.handle_info/2 ---> assign(:active_jobs, ...) ---> re-render
+```mermaid
+flowchart LR
+    Worker["DownloadWorker.perform/1"] -->|"PubSub.broadcast\njobs:abc123\n{:job_progress, %{...}}"| PubSub["PubSub\njobs:abc123 topic"]
+    PubSub --> Channel["JobChannel.handle_info/2"]
+    PubSub --> Live["DashboardLive.handle_info/2"]
+    Channel -->|"push(job:progress, payload)"| JS["JS Client"]
+    Live -->|"assign(:active_jobs, ...)"| Render["Re-render"]
 ```
 
 ### Planned Events

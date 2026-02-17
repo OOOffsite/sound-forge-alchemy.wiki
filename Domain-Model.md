@@ -2,23 +2,14 @@
 
 Sound Forge Alchemy's domain model centers on the `Track` entity, which represents a single piece of audio. A track originates from a Spotify URL and progresses through three job pipelines -- download, stem separation, and analysis -- each producing output artifacts stored as child records.
 
-```
-                          +------------------+
-                          |      Track       |
-                          |  (Central Entity)|
-                          +--------+---------+
-                                   |
-              +--------------------+--------------------+
-              |                    |                    |
-    +---------v--------+ +--------v--------+ +---------v--------+
-    |   DownloadJob    | |  ProcessingJob  | |   AnalysisJob    |
-    |  (Audio fetch)   | | (Stem separate) | | (Feature extract)|
-    +------------------+ +--------+--------+ +---------+--------+
-                                  |                    |
-                         +--------v--------+  +--------v---------+
-                         |      Stem       |  |  AnalysisResult  |
-                         | (Audio segment) |  | (Computed feats) |
-                         +-----------------+  +------------------+
+```mermaid
+flowchart TD
+    Track["Track\n(Central Entity)"]
+    Track --> DownloadJob["DownloadJob\n(Audio fetch)"]
+    Track --> ProcessingJob["ProcessingJob\n(Stem separate)"]
+    Track --> AnalysisJob["AnalysisJob\n(Feature extract)"]
+    ProcessingJob --> Stem["Stem\n(Audio segment)"]
+    AnalysisJob --> AnalysisResult["AnalysisResult\n(Computed feats)"]
 ```
 
 ## Entity Definitions
@@ -170,15 +161,15 @@ Structured audio analysis output. Stores individual feature values as typed colu
 
 ## Relationships Diagram
 
-```
-tracks
-  |--- 1:N --- download_jobs
-  |--- 1:N --- processing_jobs
-  |                |--- 1:N --- stems
-  |--- 1:N --- analysis_jobs
-  |                |--- 1:1 --- analysis_results
-  |--- 1:N --- stems (direct, for querying all stems of a track)
-  |--- 1:N --- analysis_results (direct, for querying all results of a track)
+```mermaid
+erDiagram
+    tracks ||--o{ download_jobs : "has many"
+    tracks ||--o{ processing_jobs : "has many"
+    processing_jobs ||--o{ stems : "has many"
+    tracks ||--o{ analysis_jobs : "has many"
+    analysis_jobs ||--|| analysis_results : "has one"
+    tracks ||--o{ stems : "has many (direct)"
+    tracks ||--o{ analysis_results : "has many (direct)"
 ```
 
 A `Track` can have multiple jobs of each type because:
@@ -192,20 +183,15 @@ A `Track` can have multiple jobs of each type because:
 
 All three job types share the same set of status values and follow the same state machine:
 
-```
-                  +----------+
-                  |  queued   |  <-- Initial state on creation
-                  +-----+----+
-                        |
-              +---------v----------+
-              |   downloading /    |  <-- Active processing
-              |   processing       |
-              +---------+----------+
-                       / \
-                      /   \
-           +---------v+   +v---------+
-           | completed|   |  failed  |  <-- Terminal states
-           +----------+   +----------+
+```mermaid
+stateDiagram-v2
+    [*] --> queued : Initial state on creation
+    queued --> downloading_processing : Active processing
+    state "downloading / processing" as downloading_processing
+    downloading_processing --> completed : Success
+    downloading_processing --> failed : Error
+    completed --> [*]
+    failed --> [*]
 ```
 
 ### Status Definitions

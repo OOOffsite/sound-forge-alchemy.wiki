@@ -83,25 +83,31 @@ When multiple tasks compete for attention, prioritize in this order:
 
 ### System Architecture
 
-```
-User Browser
-  |
-  v
-Phoenix LiveView (DashboardLive, AudioPlayerLive)
-  |                           |
-  v                           v
-Music Context (Ecto)    PubSub (job progress)
-  |                           ^
-  v                           |
-Oban Workers ----------------+
-  |         |         |
-  v         v         v
-spotdl   AnalyzerPort  DemucsPort
-(download) (librosa)   (demucs)
-  |         |           |
-  v         v           v
-Storage  Storage      Storage
-(priv/uploads/)
+```mermaid
+flowchart TD
+    Browser["User Browser"]
+    LiveView["Phoenix LiveView\n(DashboardLive, AudioPlayerLive)"]
+    Music["Music Context (Ecto)"]
+    PubSub["PubSub (job progress)"]
+    Oban["Oban Workers"]
+    SpotDL["spotdl\n(download)"]
+    Analyzer["AnalyzerPort\n(librosa)"]
+    Demucs["DemucsPort\n(demucs)"]
+    Storage1["Storage"]
+    Storage2["Storage"]
+    Storage3["Storage\n(priv/uploads/)"]
+
+    Browser --> LiveView
+    LiveView --> Music
+    LiveView --> PubSub
+    Music --> Oban
+    Oban --> PubSub
+    Oban --> SpotDL
+    Oban --> Analyzer
+    Oban --> Demucs
+    SpotDL --> Storage1
+    Analyzer --> Storage2
+    Demucs --> Storage3
 ```
 
 ### Key Modules

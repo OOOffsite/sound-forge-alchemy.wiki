@@ -8,33 +8,30 @@ Sound Forge Alchemy is a single OTP application (`SoundForge.Application`) that 
 
 ## Supervision Tree
 
-```
-SoundForge.Supervisor (:one_for_one)
-    |
-    +-- SoundForgeWeb.Telemetry (Supervisor)
-    |       |
-    |       +-- :telemetry_poller (periodic VM/app measurements every 10s)
-    |
-    +-- SoundForge.Repo (Ecto/Postgrex connection pool)
-    |
-    +-- DNSCluster (cluster discovery, :ignore in dev)
-    |
-    +-- Phoenix.PubSub (name: SoundForge.PubSub)
-    |       |
-    |       +-- PG adapter for distributed pub/sub
-    |
-    +-- Oban (background job processor)
-    |       |
-    |       +-- Oban.Notifier (PostgreSQL LISTEN/NOTIFY)
-    |       +-- Oban.Peer (leadership election)
-    |       +-- Oban.Queue.Download (concurrency: 3)
-    |       +-- Oban.Queue.Processing (concurrency: 2)
-    |       +-- Oban.Queue.Analysis (concurrency: 2)
-    |
-    +-- SoundForgeWeb.Endpoint (Bandit HTTP server)
-            |
-            +-- WebSocket handler (UserSocket -> JobChannel)
-            +-- LiveView sockets (DashboardLive, AudioPlayerLive)
+```mermaid
+graph TD
+    SUP["SoundForge.Supervisor (:one_for_one)"]
+
+    SUP --> TEL["SoundForgeWeb.Telemetry (Supervisor)"]
+    TEL --> POLL[":telemetry_poller<br/>periodic VM/app measurements every 10s"]
+
+    SUP --> REPO["SoundForge.Repo<br/>(Ecto/Postgrex connection pool)"]
+
+    SUP --> DNS["DNSCluster<br/>(cluster discovery, :ignore in dev)"]
+
+    SUP --> PS["Phoenix.PubSub<br/>(name: SoundForge.PubSub)"]
+    PS --> PG["PG adapter for distributed pub/sub"]
+
+    SUP --> OBAN["Oban (background job processor)"]
+    OBAN --> NOTIF["Oban.Notifier<br/>(PostgreSQL LISTEN/NOTIFY)"]
+    OBAN --> PEER["Oban.Peer (leadership election)"]
+    OBAN --> QDL["Oban.Queue.Download (concurrency: 3)"]
+    OBAN --> QPR["Oban.Queue.Processing (concurrency: 2)"]
+    OBAN --> QAN["Oban.Queue.Analysis (concurrency: 2)"]
+
+    SUP --> EP["SoundForgeWeb.Endpoint<br/>(Bandit HTTP server)"]
+    EP --> WS["WebSocket handler<br/>(UserSocket -> JobChannel)"]
+    EP --> LV["LiveView sockets<br/>(DashboardLive, AudioPlayerLive)"]
 ```
 
 ### Application Start
@@ -194,86 +191,64 @@ end
 
 ### AnalyzerPort Lifecycle
 
-```
-start_link/1
-    |
-    v
-init/1  -->  State: %{port: nil, caller: nil, buffer: ""}
-    |
-    v
-[Idle -- waiting for analyze/2 call]
-    |
-    v
-handle_call({:analyze, path, features}, from, state)
-    |
-    +-- find_python()          --> {:ok, "/usr/bin/python3"} | {:error, :python_not_found}
-    +-- find_analyzer_script() --> {:ok, "priv/python/analyzer.py"} | {:error, ...}
-    +-- open_port(python, script, path, features)
-    |
-    v
-Port.open({:spawn_executable, python}, [:binary, :exit_status, args: [...]])
-    |
-    |  State: %{port: #Port<0.5>, caller: from, buffer: ""}
-    |
-    v
-[Receiving data from Python stdout]
-    |
-    +-- handle_info({port, {:data, data}}) --> accumulate in buffer
-    +-- handle_info({port, {:data, data}}) --> accumulate in buffer
-    +-- ...
-    |
-    v
-[Python process exits]
-    |
-    +-- handle_info({port, {:exit_status, 0}})
-    |       |
-    |       +-- parse_output(buffer) --> Jason.decode(buffer)
-    |       +-- GenServer.reply(caller, {:ok, results})
-    |       +-- reset_state() --> %{port: nil, caller: nil, buffer: ""}
-    |
-    +-- handle_info({port, {:exit_status, code}})  [non-zero]
-            |
-            +-- parse_error(buffer, code)
-            +-- GenServer.reply(caller, {:error, error})
-            +-- reset_state()
+```mermaid
+stateDiagram-v2
+    [*] --> Init : start_link/1
+
+    Init --> Idle : init/1<br/>State: %{port: nil, caller: nil, buffer: ""}
+
+    Idle --> HandleCall : handle_call({:analyze, path, features}, from, state)
+
+    HandleCall --> PortOpen : find_python()<br/>find_analyzer_script()<br/>open_port(python, script, path, features)
+
+    state HandleCall {
+        direction LR
+        find_python --> find_script : find_analyzer_script()
+        find_script --> open : open_port()
+    }
+
+    PortOpen --> Receiving : Port.open({:spawn_executable, python}, ...)<br/>State: %{port: port, caller: from, buffer: ""}
+
+    Receiving --> Receiving : handle_info({port, {:data, data}})<br/>accumulate in buffer
+
+    Receiving --> ExitSuccess : handle_info({port, {:exit_status, 0}})
+    Receiving --> ExitFailure : handle_info({port, {:exit_status, code}}) non-zero
+
+    ExitSuccess --> Idle : parse_output(buffer) via Jason.decode<br/>GenServer.reply(caller, {:ok, results})<br/>reset_state()
+
+    ExitFailure --> Idle : parse_error(buffer, code)<br/>GenServer.reply(caller, {:error, error})<br/>reset_state()
 ```
 
 ### Port Communication Protocol
 
 **AnalyzerPort** uses a single-shot protocol:
 
-```
-Elixir                          Python (analyzer.py)
-  |                                  |
-  |-- spawn_executable ------------->|
-  |   args: [script, path,          |
-  |          --features, "tempo,key",|
-  |          --output, "json"]       |
-  |                                  |
-  |<--------- stdout: JSON ---------|  (single JSON object)
-  |<--------- exit_status: 0 -------|
-  |                                  |
-  v                                  v
-parse_output(buffer)            process exits
+```mermaid
+sequenceDiagram
+    participant E as Elixir
+    participant P as Python (analyzer.py)
+
+    E->>P: spawn_executable<br/>args: [script, path, --features, "tempo,key", --output, "json"]
+    P-->>E: stdout: JSON (single JSON object)
+    P-->>E: exit_status: 0
+
+    Note over E: parse_output(buffer)
+    Note over P: process exits
 ```
 
 **DemucsPort** uses a JSON-lines streaming protocol:
 
-```
-Elixir                          Python (demucs_runner.py)
-  |                                  |
-  |-- spawn_executable ------------->|
-  |   args: [script, path,          |
-  |          --model, "htdemucs",    |
-  |          --output, "/tmp/demucs"]|
-  |                                  |
-  |<-- {"type":"progress","percent":10,"message":"Loading model..."} ---|
-  |<-- {"type":"progress","percent":30,"message":"Separating..."} ------|
-  |<-- {"type":"progress","percent":70,"message":"Writing stems..."} ---|
-  |<-- {"type":"result","stems":{...},"model":"htdemucs","output_dir":".."} ---|
-  |<-- exit_status: 0 --------------|
-  |                                  |
-  v                                  v
+```mermaid
+sequenceDiagram
+    participant E as Elixir
+    participant P as Python (demucs_runner.py)
+
+    E->>P: spawn_executable<br/>args: [script, path, --model, "htdemucs", --output, "/tmp/demucs"]
+    P-->>E: {"type":"progress","percent":10,"message":"Loading model..."}
+    P-->>E: {"type":"progress","percent":30,"message":"Separating..."}
+    P-->>E: {"type":"progress","percent":70,"message":"Writing stems..."}
+    P-->>E: {"type":"result","stems":{...},"model":"htdemucs","output_dir":".."}
+    P-->>E: exit_status: 0
 ```
 
 Each newline-delimited JSON line is parsed independently:
@@ -461,25 +436,27 @@ end
 
 As the application matures, the supervision tree will expand:
 
-```
-SoundForge.Supervisor (:one_for_one)
-    |
-    +-- [existing children...]
-    |
-    +-- SoundForge.Audio.Supervisor (:one_for_one)  [PLANNED]
-    |       |
-    |       +-- SoundForge.Audio.AnalyzerPort (GenServer, on-demand)
-    |       +-- SoundForge.Audio.DemucsPort (GenServer, on-demand)
-    |
-    +-- SoundForge.Spotify.TokenRefresher (GenServer) [PLANNED]
-    |       |
-    |       +-- Periodic token refresh every 3500s
-    |       +-- Replaces ETS-based lazy refresh
-    |
-    +-- SoundForge.Storage.Janitor (GenServer) [PLANNED]
-            |
-            +-- Periodic cleanup of orphaned files
-            +-- Storage statistics collection
+```mermaid
+graph TD
+    SUP["SoundForge.Supervisor (:one_for_one)"]
+
+    SUP --> EXIST["[existing children...]"]
+
+    SUP --> AUDIO["SoundForge.Audio.Supervisor (:one_for_one)<br/>PLANNED"]
+    AUDIO --> ANALYZER["SoundForge.Audio.AnalyzerPort<br/>(GenServer, on-demand)"]
+    AUDIO --> DEMUCS["SoundForge.Audio.DemucsPort<br/>(GenServer, on-demand)"]
+
+    SUP --> TOKEN["SoundForge.Spotify.TokenRefresher (GenServer)<br/>PLANNED"]
+    TOKEN --> TR1["Periodic token refresh every 3500s"]
+    TOKEN --> TR2["Replaces ETS-based lazy refresh"]
+
+    SUP --> JANITOR["SoundForge.Storage.Janitor (GenServer)<br/>PLANNED"]
+    JANITOR --> J1["Periodic cleanup of orphaned files"]
+    JANITOR --> J2["Storage statistics collection"]
+
+    style AUDIO stroke-dasharray: 5 5
+    style TOKEN stroke-dasharray: 5 5
+    style JANITOR stroke-dasharray: 5 5
 ```
 
 The Audio.Supervisor would use `DynamicSupervisor` to start port processes on demand and supervise them for the duration of their work, rather than requiring callers to manage lifecycle manually.

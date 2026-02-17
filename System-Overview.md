@@ -6,83 +6,71 @@ The core workflow is: a user pastes a Spotify URL, the system fetches track meta
 
 ## High-Level Architecture
 
-```
-                          +---------------------------+
-                          |        Browser Client      |
-                          |  (LiveView WebSocket +     |
-                          |   Phoenix Channel WS)      |
-                          +-------------+-------------+
-                                        |
-                                        | WebSocket (LiveView)
-                                        | WebSocket (JobChannel)
-                                        | HTTP (API endpoints)
-                                        |
-                          +-------------v-------------+
-                          |     SoundForgeWeb Layer    |
-                          |                           |
-                          |  DashboardLive (LiveView)  |
-                          |  API Controllers           |
-                          |  JobChannel (WebSocket)    |
-                          +-------------+-------------+
-                                        |
-                    +-------------------+-------------------+
-                    |                   |                   |
-          +---------v-------+  +--------v--------+  +------v--------+
-          | SoundForge.     |  | SoundForge.     |  | SoundForge.   |
-          | Spotify         |  | Music           |  | Jobs.*        |
-          | (Context)       |  | (Context)       |  | (Contexts)    |
-          |                 |  |                 |  |               |
-          | - URLParser     |  | - Track         |  | - Download    |
-          | - HTTPClient    |  | - DownloadJob   |  | - Processing  |
-          | - Client (bhvr) |  | - ProcessingJob |  | - Analysis    |
-          +--------+--------+  | - AnalysisJob   |  +-------+-------+
-                   |           | - Stem          |          |
-                   |           | - AnalysisResult|          |
-                   |           +--------+--------+          |
-                   |                    |                    |
-                   |           +--------v--------+          |
-                   |           | SoundForge.Repo |          |
-                   |           | (Ecto/Postgres) |          |
-                   |           +-----------------+          |
-                   |                                        |
-          +--------v--------+               +---------------v-----------+
-          | Spotify Web API |               | Oban (Background Jobs)    |
-          | (OAuth2 via Req)|               | Queues:                   |
-          +-----------------+               |   download:3              |
-                                            |   processing:2            |
-                                            |   analysis:2              |
-                                            +-------------+-------------+
-                                                          |
-                                      +-------------------+-------------------+
-                                      |                                       |
-                            +---------v---------+               +-------------v-----------+
-                            | Audio.DemucsPort  |               | Audio.AnalyzerPort      |
-                            | (GenServer)       |               | (GenServer)             |
-                            |                   |               |                         |
-                            | Erlang Port ->    |               | Erlang Port ->          |
-                            | Python (Demucs)   |               | Python (librosa)        |
-                            +---------+---------+               +-------------+-----------+
-                                      |                                       |
-                            +---------v---------+               +-------------v-----------+
-                            | demucs_runner.py  |               | analyzer.py             |
-                            | (htdemucs,        |               | (tempo, key, energy,    |
-                            |  htdemucs_ft,     |               |  spectral, mfcc,        |
-                            |  htdemucs_6s,     |               |  chroma)                |
-                            |  mdx_extra)       |               |                         |
-                            +-------------------+               +-------------------------+
+```mermaid
+flowchart TD
+    Browser["Browser Client\n(LiveView WebSocket +\nPhoenix Channel WS)"]
 
-                          +-------------------------------------------+
-                          | SoundForge.Storage (Local Filesystem)     |
-                          |   priv/uploads/downloads/                 |
-                          |   priv/uploads/stems/                     |
-                          |   priv/uploads/analysis/                  |
-                          +-------------------------------------------+
+    Browser -->|"WebSocket (LiveView)\nWebSocket (JobChannel)\nHTTP (API endpoints)"| Web
 
-                          +-------------------------------------------+
-                          | Phoenix.PubSub (Real-Time Event Bus)      |
-                          |   "tracks"    -> DashboardLive            |
-                          |   "jobs:{id}" -> JobChannel + LiveView    |
-                          +-------------------------------------------+
+    subgraph Web["SoundForgeWeb Layer"]
+        DashboardLive["DashboardLive (LiveView)"]
+        APIControllers["API Controllers"]
+        JobChannel["JobChannel (WebSocket)"]
+    end
+
+    Web --> Spotify
+    Web --> Music
+    Web --> Jobs
+
+    subgraph Spotify["SoundForge.Spotify (Context)"]
+        URLParser["URLParser"]
+        HTTPClient["HTTPClient"]
+        ClientBhvr["Client (behaviour)"]
+    end
+
+    subgraph Music["SoundForge.Music (Context)"]
+        Track["Track"]
+        DownloadJob["DownloadJob"]
+        ProcessingJob["ProcessingJob"]
+        AnalysisJob["AnalysisJob"]
+        Stem["Stem"]
+        AnalysisResult["AnalysisResult"]
+    end
+
+    subgraph Jobs["SoundForge.Jobs.* (Contexts)"]
+        JobsDownload["Download"]
+        JobsProcessing["Processing"]
+        JobsAnalysis["Analysis"]
+    end
+
+    Music --> Repo["SoundForge.Repo\n(Ecto/Postgres)"]
+    Spotify --> SpotifyAPI["Spotify Web API\n(OAuth2 via Req)"]
+
+    Jobs --> Oban
+
+    subgraph Oban["Oban (Background Jobs)"]
+        DLQueue["download:3"]
+        ProcQueue["processing:2"]
+        AnalQueue["analysis:2"]
+    end
+
+    Oban --> DemucsPort
+    Oban --> AnalyzerPort
+
+    subgraph DemucsPort["Audio.DemucsPort (GenServer)"]
+        DemucsDesc["Erlang Port -> Python (Demucs)"]
+    end
+
+    subgraph AnalyzerPort["Audio.AnalyzerPort (GenServer)"]
+        AnalyzerDesc["Erlang Port -> Python (librosa)"]
+    end
+
+    DemucsPort --> DemucsRunner["demucs_runner.py\n(htdemucs, htdemucs_ft,\nhtdemucs_6s, mdx_extra)"]
+    AnalyzerPort --> AnalyzerPy["analyzer.py\n(tempo, key, energy,\nspectral, mfcc, chroma)"]
+
+    Storage["SoundForge.Storage (Local Filesystem)\npriv/uploads/downloads/\npriv/uploads/stems/\npriv/uploads/analysis/"]
+
+    PubSub["Phoenix.PubSub (Real-Time Event Bus)\n'tracks' -> DashboardLive\n'jobs:{id}' -> JobChannel + LiveView"]
 ```
 
 ## Component Overview
@@ -169,59 +157,24 @@ priv/uploads/
 
 The complete pipeline for processing a Spotify track:
 
-```
-1. USER INPUT
-   User pastes Spotify URL into SpotifyInput component
-        |
-2. METADATA FETCH
-   DashboardLive handle_event("fetch_spotify") ->
-   SoundForge.Spotify.fetch_metadata(url) ->
-   URLParser.parse(url) -> {type: "track", id: "abc123"} ->
-   HTTPClient.fetch_track("abc123") -> Spotify Web API ->
-   {:ok, %{"name" => "...", "artists" => [...], ...}}
-        |
-3. TRACK CREATION
-   Music.create_track(%{title: ..., artist: ..., spotify_url: ...}) ->
-   Repo.insert() -> PostgreSQL
-        |
-4. DOWNLOAD JOB
-   Jobs.Download.create_job(url) ->
-   Music.create_download_job(%{track_id: track.id, status: :queued}) ->
-   DownloadWorker.new(args) |> Oban.insert() ->
-   Oban picks up job from :download queue ->
-   DownloadWorker.perform() ->
-   System.cmd("spotdl", [...]) ->
-   Music.update_download_job(job, %{status: :completed, output_path: path}) ->
-   PubSub.broadcast("jobs:{id}", {:job_progress, ...})
-        |
-5. STEM SEPARATION
-   Jobs.Processing.create_separation_job(file_path, "htdemucs") ->
-   Music.create_processing_job(%{track_id: ..., model: "htdemucs"}) ->
-   [ProcessingWorker enqueued to :processing queue] ->
-   Audio.DemucsPort.separate(audio_path, model: "htdemucs") ->
-   Erlang Port -> Python demucs_runner.py ->
-   {vocals.wav, drums.wav, bass.wav, other.wav} ->
-   Music.create_stem() for each stem ->
-   PubSub.broadcast("jobs:{id}", {:job_progress, ...})
-        |
-6. AUDIO ANALYSIS
-   Jobs.Analysis.create_job(file_path, "full") ->
-   Music.create_analysis_job(%{track_id: ..., status: :queued}) ->
-   [AnalysisWorker enqueued to :analysis queue] ->
-   Audio.AnalyzerPort.analyze(audio_path, ["tempo", "key", "energy"]) ->
-   Erlang Port -> Python analyzer.py (librosa) ->
-   {tempo: 120.5, key: "C major", energy: 0.75, ...} ->
-   Music.create_analysis_result(%{track_id: ..., tempo: 120.5, ...}) ->
-   PubSub.broadcast("jobs:{id}", {:job_progress, ...})
-        |
-7. REAL-TIME DISPLAY
-   DashboardLive.handle_info({:job_progress, payload}) ->
-   assign(socket, :active_jobs, updated_jobs) ->
-   LiveView re-renders JobProgress component
+```mermaid
+flowchart TD
+    Step1["1. USER INPUT\nUser pastes Spotify URL\ninto SpotifyInput component"]
+    Step2["2. METADATA FETCH\nDashboardLive handle_event\n-> Spotify.fetch_metadata\n-> URLParser.parse\n-> HTTPClient.fetch_track\n-> Spotify Web API"]
+    Step3["3. TRACK CREATION\nMusic.create_track\n-> Repo.insert\n-> PostgreSQL"]
+    Step4["4. DOWNLOAD JOB\nJobs.Download.create_job\n-> Oban :download queue\n-> DownloadWorker.perform\n-> spotdl CLI\n-> PubSub broadcast"]
+    Step5["5. STEM SEPARATION\nJobs.Processing.create_separation_job\n-> Oban :processing queue\n-> DemucsPort.separate\n-> Python demucs_runner.py\n-> vocals, drums, bass, other\n-> PubSub broadcast"]
+    Step6["6. AUDIO ANALYSIS\nJobs.Analysis.create_job\n-> Oban :analysis queue\n-> AnalyzerPort.analyze\n-> Python analyzer.py (librosa)\n-> tempo, key, energy, ...\n-> PubSub broadcast"]
+    Step7a["7. REAL-TIME DISPLAY (LiveView)\nDashboardLive.handle_info\n-> assign active_jobs\n-> LiveView re-renders"]
+    Step7b["7. REAL-TIME DISPLAY (Channel)\nJobChannel.handle_info\n-> push job:completed\n-> Browser JS receives event"]
 
-   JobChannel.handle_info({:job_completed, payload}) ->
-   push(socket, "job:completed", payload) ->
-   Browser JS receives event
+    Step1 --> Step2
+    Step2 --> Step3
+    Step3 --> Step4
+    Step4 --> Step5
+    Step5 --> Step6
+    Step6 --> Step7a
+    Step6 --> Step7b
 ```
 
 ## Technology Justifications
@@ -265,15 +218,15 @@ Sound Forge Alchemy is packaged as a single OTP release, not as microservices:
 
 ## Supervision Tree
 
-```
-SoundForge.Supervisor (one_for_one)
-  |
-  +-- SoundForgeWeb.Telemetry
-  +-- SoundForge.Repo (Ecto/Postgrex pool)
-  +-- DNSCluster
-  +-- Phoenix.PubSub (name: SoundForge.PubSub)
-  +-- Oban (queues: download:3, processing:2, analysis:2)
-  +-- SoundForgeWeb.Endpoint (Bandit HTTP + WebSocket)
+```mermaid
+flowchart TD
+    Supervisor["SoundForge.Supervisor\n(one_for_one)"]
+    Supervisor --> Telemetry["SoundForgeWeb.Telemetry"]
+    Supervisor --> Repo["SoundForge.Repo\n(Ecto/Postgrex pool)"]
+    Supervisor --> DNS["DNSCluster"]
+    Supervisor --> PubSub["Phoenix.PubSub\n(name: SoundForge.PubSub)"]
+    Supervisor --> Oban["Oban\n(queues: download:3,\nprocessing:2, analysis:2)"]
+    Supervisor --> Endpoint["SoundForgeWeb.Endpoint\n(Bandit HTTP + WebSocket)"]
 ```
 
 Note: `Audio.AnalyzerPort` and `Audio.DemucsPort` are not yet added to the supervision tree. They are currently started on-demand. Adding them as supervised children is planned for the next phase, at which point they will appear under `SoundForge.Supervisor`.

@@ -10,20 +10,15 @@ Sound Forge Alchemy integrates with four external systems: the Spotify Web API (
 
 ### Architecture
 
-```
-SoundForge.Spotify (context)
-    |
-    +-- URLParser           (stateless regex parsing)
-    |
-    +-- Client (behaviour)  (defines the interface)
-    |
-    +-- HTTPClient          (Req-based implementation)
-            |
-            +-- ETS token cache (:spotify_tokens)
-            |
-            +-- Spotify OAuth2 token endpoint
-            |
-            +-- Spotify Web API v1
+```mermaid
+flowchart TD
+    A["SoundForge.Spotify (context)"]
+    A --> B["URLParser<br/>(stateless regex parsing)"]
+    A --> C["Client (behaviour)<br/>(defines the interface)"]
+    A --> D["HTTPClient<br/>(Req-based implementation)"]
+    D --> E[("ETS token cache<br/>:spotify_tokens")]
+    D --> F["Spotify OAuth2 token endpoint"]
+    D --> G["Spotify Web API v1"]
 ```
 
 ### OAuth2 Client Credentials Flow
@@ -200,19 +195,23 @@ end)
 
 ### Architecture
 
-```
-Elixir (BEAM VM)                    OS Process
-+-------------------+               +-------------------+
-| AnalyzerPort      |  stdin/stdout | Python 3          |
-| (GenServer)       |<=============>| analyzer.py       |
-|                   |  exit_status  | (librosa)         |
-+-------------------+               +-------------------+
+```mermaid
+flowchart LR
+    subgraph BEAM["Elixir (BEAM VM)"]
+        AP["AnalyzerPort<br/>(GenServer)"]
+        DP["DemucsPort<br/>(GenServer)"]
+    end
 
-+-------------------+               +-------------------+
-| DemucsPort        |  stdin/stdout | Python 3          |
-| (GenServer)       |<=============>| demucs_runner.py  |
-|                   |  exit_status  | (demucs/torch)    |
-+-------------------+               +-------------------+
+    subgraph OS1["OS Process"]
+        PY1["Python 3<br/>analyzer.py<br/>(librosa)"]
+    end
+
+    subgraph OS2["OS Process"]
+        PY2["Python 3<br/>demucs_runner.py<br/>(demucs/torch)"]
+    end
+
+    AP <=="stdin/stdout<br/>exit_status"==> PY1
+    DP <=="stdin/stdout<br/>exit_status"==> PY2
 ```
 
 ### Port Opening
@@ -236,25 +235,20 @@ Port.open({:spawn_executable, python}, [
 
 The AnalyzerPort uses a single-shot protocol. Python runs, produces one JSON object on stdout, and exits:
 
-```
-Elixir                              Python
-  |                                   |
-  |  Port.open(python, args)          |
-  |---------------------------------->|
-  |                                   |
-  |                                   |  # Load audio
-  |                                   |  # Extract features
-  |                                   |  # Print JSON result
-  |                                   |
-  |  {port, {:data, json_chunk_1}}    |
-  |<----------------------------------|
-  |  {port, {:data, json_chunk_2}}    |
-  |<----------------------------------|
-  |  {port, {:exit_status, 0}}        |
-  |<----------------------------------|
-  |                                   |
-  v  buffer = chunk_1 <> chunk_2      v
-     Jason.decode(buffer)
+```mermaid
+sequenceDiagram
+    participant E as Elixir
+    participant P as Python
+
+    E->>P: Port.open(python, args)
+    Note right of P: Load audio
+    Note right of P: Extract features
+    Note right of P: Print JSON result
+    P-->>E: {port, {:data, json_chunk_1}}
+    P-->>E: {port, {:data, json_chunk_2}}
+    P-->>E: {port, {:exit_status, 0}}
+    Note left of E: buffer = chunk_1 <> chunk_2
+    Note left of E: Jason.decode(buffer)
 ```
 
 Data arrives in chunks (the OS may split stdout into multiple reads). The GenServer accumulates chunks in a buffer and parses the complete JSON only after receiving `exit_status: 0`:
@@ -394,20 +388,11 @@ This works correctly in both development (pointing to the project's `priv/` dire
 
 The `DownloadWorker` shells out to `spotdl` via `System.cmd/3`. Unlike the Erlang Port integration, this is a simple synchronous execution -- the worker blocks until the download completes.
 
-```
-DownloadWorker.perform/1
-    |
-    |  System.cmd("spotdl", args, stderr_to_stdout: true)
-    |
-    v
-spotdl subprocess
-    |
-    |  Downloads from YouTube (found via Spotify metadata match)
-    |  Converts to MP3 at specified bitrate
-    |  Writes to output_file
-    |
-    v
-{output, exit_code}
+```mermaid
+flowchart TD
+    A["DownloadWorker.perform/1"] -->|"System.cmd('spotdl', args, stderr_to_stdout: true)"| B["spotdl subprocess"]
+    B -->|"Downloads from YouTube<br/>(found via Spotify metadata match)"| C["Converts to MP3 at specified bitrate"]
+    C -->|"Writes to output_file"| D["{output, exit_code}"]
 ```
 
 ### Command Construction
@@ -480,24 +465,22 @@ end
 
 The `Storage` module provides a thin abstraction over the local filesystem, with configurable base path and three fixed subdirectories:
 
-```
-priv/uploads/                    (configurable via :storage_path)
-    |
-    +-- downloads/               # Raw audio files from spotdl
-    |       |
-    |       +-- {track_id}.mp3   # Named by UUID
-    |
-    +-- stems/                   # Separated stem files from Demucs
-    |       |
-    |       +-- {track_id}/      # One directory per track
-    |           +-- vocals.wav
-    |           +-- drums.wav
-    |           +-- bass.wav
-    |           +-- other.wav
-    |
-    +-- analysis/                # Analysis output artifacts
-            |
-            +-- {track_id}.json  # Feature extraction results
+```mermaid
+flowchart TD
+    ROOT["priv/uploads/<br/>(configurable via :storage_path)"]
+
+    ROOT --> DL["downloads/<br/>Raw audio files from spotdl"]
+    DL --> DLF["{track_id}.mp3<br/>Named by UUID"]
+
+    ROOT --> ST["stems/<br/>Separated stem files from Demucs"]
+    ST --> STD["{track_id}/<br/>One directory per track"]
+    STD --> V["vocals.wav"]
+    STD --> DR["drums.wav"]
+    STD --> BA["bass.wav"]
+    STD --> OT["other.wav"]
+
+    ROOT --> AN["analysis/<br/>Analysis output artifacts"]
+    AN --> ANF["{track_id}.json<br/>Feature extraction results"]
 ```
 
 ### Path Resolution
@@ -668,18 +651,14 @@ end
 
 ### Circuit States
 
-```
-           success              failure (< threshold)
-  +-------+-------> [CLOSED] <-------+
-  |       |             |             |
-  |       |             | failure (>= threshold)
-  |       |             v
-  |  [HALF-OPEN]    [OPEN]
-  |       ^             |
-  |       |             | recovery_timeout expires
-  |       +-------------+
-  |
-  +-- failure --> [OPEN]
+```mermaid
+stateDiagram-v2
+    [*] --> CLOSED
+    CLOSED --> CLOSED : success / failure (below threshold)
+    CLOSED --> OPEN : failure (>= threshold)
+    OPEN --> HALF_OPEN : recovery_timeout expires
+    HALF_OPEN --> CLOSED : success
+    HALF_OPEN --> OPEN : failure
 ```
 
 ---
